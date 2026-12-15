@@ -5,16 +5,20 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Pages is published from the gh-pages branch (the source this token can turn on).
+# A push made with GITHUB_TOKEN does not start the Pages build by itself, so the
+# job asks for one after publishing.
+permissions:
+  contents: write
+  pages: write
+
 concurrency:
   group: pages
   cancel-in-progress: true
 
 jobs:
-  build:
+  deploy:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pages: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,32 +32,29 @@ jobs:
           PAGES_BASE: /${{ github.event.repository.name }}/
           VITE_AUTH_ENABLED: "false"
         run: npm run build:pages
-      # The connector token cannot create a Pages site. The Actions token can,
-      # and the deploy job needs the site (and its github-pages environment) to
-      # already exist so it receives an OIDC token.
-      - name: Enable GitHub Pages
+      - name: Publish gh-pages
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          tmp="$(mktemp -d)"
+          git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+            clone --branch gh-pages --depth 1 "$remote" "$tmp"
+          find "$tmp" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a dist/client/. "$tmp/"
+          cd "$tmp"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "gh-pages already matches this build"
+          else
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -m "Publish Fretline static site"
+            git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+              push origin gh-pages
+          fi
+      - name: Request Pages build
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh api "repos/${{ github.repository }}/pages" >/dev/null 2>&1; then
-            echo "Pages site already exists"
-          else
-            gh api --method POST "repos/${{ github.repository }}/pages" -f build_type=workflow
-          fi
-          gh api "repos/${{ github.repository }}/pages" --jq '{build_type,html_url,status}'
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist/client
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+        run: gh api --method POST "repos/${{ github.repository }}/pages/builds" --jq '{status,url}'
