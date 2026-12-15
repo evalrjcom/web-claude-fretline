@@ -5,21 +5,16 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
 concurrency:
   group: pages
   cancel-in-progress: true
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,8 +28,32 @@ jobs:
           PAGES_BASE: /${{ github.event.repository.name }}/
           VITE_AUTH_ENABLED: "false"
         run: npm run build:pages
+      # The connector token cannot create a Pages site. The Actions token can,
+      # and the deploy job needs the site (and its github-pages environment) to
+      # already exist so it receives an OIDC token.
+      - name: Enable GitHub Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/${{ github.repository }}/pages" >/dev/null 2>&1; then
+            echo "Pages site already exists"
+          else
+            gh api --method POST "repos/${{ github.repository }}/pages" -f build_type=workflow
+          fi
+          gh api "repos/${{ github.repository }}/pages" --jq '{build_type,html_url,status}'
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist/client
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4
